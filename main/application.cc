@@ -3,6 +3,7 @@
 #include "display/s2t.h"
 #endif
 #include "assets.h"
+#include "serial_command.h"
 #include "assets/lang_config.h"
 #include "audio_codec.h"
 #include "board.h"
@@ -190,6 +191,9 @@ void Application::Initialize() {
 
     // Start network asynchronously
     board.StartNetwork();
+
+    // USB 序列埠指令：@@ota／@@flashing（yunliao-zh-tw 分支）
+    StartSerialCommand();
 
     // Update the status bar immediately to show the network state
     display->UpdateStatusBar(true);
@@ -532,11 +536,9 @@ void Application::CheckNewVersion() {
         retry_count = 0;
         retry_delay = 10;  // Reset retry delay
 
+        // yunliao-zh-tw 分支：不接受官方 server 推送的韌體（會蓋掉本分支的修改），只經 @@ota 手動更新
         if (ota_->HasNewVersion()) {
-            if (UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion())) {
-                return;  // This line will never be reached after reboot
-            }
-            // If upgrade failed, continue to normal operation
+            ESP_LOGW(TAG, "Skip official firmware %s (custom branch)", ota_->GetFirmwareVersion().c_str());
         }
 
         // No new version, mark the current version as valid
