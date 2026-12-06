@@ -536,9 +536,14 @@ void Application::CheckNewVersion() {
         retry_count = 0;
         retry_delay = 10;  // Reset retry delay
 
-        // yunliao-zh-tw 分支：不接受官方 server 推送的韌體（會蓋掉本分支的修改），只經 @@ota 手動更新
+        // yunliao-zh-tw 分支：接受自架 server（data/bin/<board>_<版本>.bin）推送的韌體；
+        // 官方 server 的韌體會蓋掉本分支的修改，一律略過
         if (ota_->HasNewVersion()) {
-            ESP_LOGW(TAG, "Skip official firmware %s (custom branch)", ota_->GetFirmwareVersion().c_str());
+            if (ota_->GetFirmwareUrl().find("tenclass.net") != std::string::npos) {
+                ESP_LOGW(TAG, "Skip official firmware %s (custom branch)", ota_->GetFirmwareVersion().c_str());
+            } else if (UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion())) {
+                return;  // This line will never be reached after reboot
+            }
         }
 
         // No new version, mark the current version as valid

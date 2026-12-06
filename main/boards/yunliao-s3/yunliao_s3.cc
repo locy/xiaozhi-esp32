@@ -330,6 +330,18 @@ class YunliaoS3 : public DualNetworkBoard {
                 return weather_standby_->Describe();
             });
 
+        mcp_server.AddTool("self.system.check_update",
+            "檢查並安裝韌體更新：裝置會重新開機，開機時向伺服器檢查新版，有就自動更新（約 1 分鐘）。"
+            "使用者說「檢查更新」「更新韌體」時呼叫。Reboot to check for and install firmware updates.",
+            PropertyList(), [](const PropertyList& properties) -> ToolResult {
+                // 先讓 AI 把回覆講完再重開
+                xTaskCreate([](void*) {
+                    vTaskDelay(pdMS_TO_TICKS(5000));
+                    Application::GetInstance().Reboot();
+                }, "reboot", 2048, nullptr, 1, nullptr);
+                return std::string("好，5 秒後重新開機檢查更新");
+            });
+
         mcp_server.AddTool("self.system.switch_TFT",
             "Switch TFT display mode between normal and inverted colors. This will toggle the IPS mode and reboot the device.",
             PropertyList(), [this](const PropertyList& properties) {
