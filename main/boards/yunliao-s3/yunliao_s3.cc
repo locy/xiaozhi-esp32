@@ -10,6 +10,7 @@
 #include "dual_network_board.h"
 #include "lvgl_theme.h"
 #include "power_manager.h"
+#include "weather_standby.h"
 #include "power_save_timer.h"
 #include "mcp_server.h"
 
@@ -46,18 +47,30 @@ class YunliaoS3 : public DualNetworkBoard {
     YunliaoDisplay* display_;
     PowerSaveTimer* power_save_timer_;
     PowerManager* power_manager_;
+    WeatherStandby* weather_standby_ = nullptr;
+    static constexpr int kStandbyBrightness = 30;  // 天氣待機畫面亮度（原本省電只調到 10，看不清楚）
 
     void InitializePowerSaveTimer() {
         power_save_timer_ = new PowerSaveTimer(-1, 60, 600);
         power_save_timer_->OnEnterSleepMode([this]() {
             GetDisplay()->SetPowerSaveMode(true);
-            GetBacklight()->SetBrightness(10);
+            if (weather_standby_) {
+                weather_standby_->Show();
+            }
+            GetBacklight()->SetBrightness(kStandbyBrightness);
         });
         power_save_timer_->OnExitSleepMode([this]() {
+            if (weather_standby_) {
+                weather_standby_->Hide();
+            }
             GetDisplay()->SetPowerSaveMode(false);
             GetBacklight()->RestoreBrightness();
         });
         power_save_timer_->OnShutdownRequest([this]() {
+            // 充電中不關機：待機畫面持續顯示天氣；只有用電池時閒置太久才關機
+            if (!power_manager_->IsDischarging()) {
+                return;
+            }
             ESP_LOGI(TAG, "Shutting down");
             power_manager_->Sleep();
         });
@@ -218,14 +231,11 @@ class YunliaoS3 : public DualNetworkBoard {
         InitializePowerSaveTimer();
         InitializeSpi();
         InitializeSt7789Display();
-        power_manager_->OnChargingStatusDisChanged([this](bool is_discharging) {
-            if (power_save_timer_) {
-                if (is_discharging) {
-                    power_save_timer_->SetEnabled(true);
-                } else {
-                    power_save_timer_->SetEnabled(false);
-                }
-            }
+        weather_standby_ = new WeatherStandby(display_);
+        weather_standby_->Start();
+        // 原本充電時停用省電計時器（也就不會進待機）；改成一律啟用，充電時只是不關機
+        power_manager_->OnChargingStatusDisChanged([](bool is_discharging) {
+            ESP_LOGI(TAG, "discharging=%d", is_discharging);
         });
         GetBacklight()->RestoreBrightness();
         while (gpio_get_level(BOOT_BUTTON_PIN) == 0) {

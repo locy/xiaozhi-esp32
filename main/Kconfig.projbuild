@@ -6,6 +6,13 @@ config OTA_URL
     help
         The application will access this URL to check for new firmwares and server address.
 
+config WEATHER_URL
+    string "Weather standby URL"
+    default ""
+    help
+        天氣待機畫面的資料來源（xiaozhi-server 的 /xiaozhi/weather，可加 ?county=縣市，需 URL 編碼）。
+        空白＝待機畫面只顯示時鐘。目前只有 yunliao-s3 使用。
+
 choice
     prompt "Flash Assets"
     default FLASH_DEFAULT_ASSETS if !USE_EMOTE_MESSAGE_STYLE

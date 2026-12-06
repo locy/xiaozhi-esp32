@@ -7,7 +7,9 @@
             "sdkconfig_append": [
                 "CONFIG_USE_DEVICE_AEC=y",
                 "CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32",
-                "CONFIG_LWIP_UDP_RECVMBOX_SIZE=32"
+                "CONFIG_LWIP_UDP_RECVMBOX_SIZE=32",
+                "CONFIG_LV_FONT_MONTSERRAT_48=y",
+                "CONFIG_WEATHER_URL=\"http://192.168.7.5:8003/xiaozhi/weather?county=%E8%87%BA%E4%B8%AD%E5%B8%82\""
             ]
         }
     ]
