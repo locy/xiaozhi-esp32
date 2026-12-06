@@ -1,3 +1,4 @@
+#include <cstring>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_log.h>
 #include "settings.h"
@@ -17,7 +18,18 @@
 
 #define TAG "YunliaoS3"
 
+LV_FONT_DECLARE(font_ota_80);  // font_ota_80.c：Material Symbols「construction」單一 glyph，參數見檔頭
+#define ICON_CONSTRUCTION "\xEE\xA8\xBC"  // ea3c
+
+static void Hammer(void* obj, int32_t v) {
+    lv_obj_set_style_transform_rotation(static_cast<lv_obj_t*>(obj), v, 0);
+}
+
 class YunliaoDisplay : public SpiLcdDisplay {
+private:
+    bool ota_icon_shown_ = false;
+    lv_color_t saved_color_ = lv_color_white();
+
 public:
     YunliaoDisplay(esp_lcd_panel_io_handle_t io_handle,
                      esp_lcd_panel_handle_t panel_handle,
@@ -29,6 +41,49 @@ public:
                      bool mirror_y,
                      bool swap_xy)
         : SpiLcdDisplay(io_handle, panel_handle, width, height, offset_x, offset_y, mirror_x, mirror_y, swap_xy) {
+    }
+
+    // OTA／接線燒錄（emotion "download"）改顯示施工圖示，並像敲打般擺動
+    virtual bool SetEmotion(const char* emotion) override {
+        if (emoji_label_ == nullptr || strcmp(emotion, "download") != 0) {
+            if (emoji_label_ != nullptr && ota_icon_shown_) {
+                DisplayLockGuard lock(this);
+                lv_anim_delete(emoji_label_, Hammer);
+                lv_obj_set_style_transform_rotation(emoji_label_, 0, 0);
+                lv_obj_set_style_text_color(emoji_label_, saved_color_, 0);
+                ota_icon_shown_ = false;
+            }
+            return SpiLcdDisplay::SetEmotion(emotion);
+        }
+        DisplayLockGuard lock(this);
+        if (gif_controller_) {
+            gif_controller_->Stop();
+            gif_controller_.reset();
+        }
+        if (!ota_icon_shown_) {
+            saved_color_ = lv_obj_get_style_text_color(emoji_label_, LV_PART_MAIN);
+            ota_icon_shown_ = true;
+        }
+        lv_obj_set_style_text_font(emoji_label_, &font_ota_80, 0);
+        lv_obj_set_style_text_color(emoji_label_, lv_color_hex(0xFFB300), 0);
+        lv_label_set_text(emoji_label_, ICON_CONSTRUCTION);
+        emotion_uses_image_ = false;
+        ShowEmotion();
+        lv_obj_update_layout(emoji_label_);
+        lv_obj_set_style_transform_pivot_x(emoji_label_, lv_obj_get_width(emoji_label_) / 2, 0);
+        lv_obj_set_style_transform_pivot_y(emoji_label_, lv_obj_get_height(emoji_label_) / 2, 0);
+        if (lv_anim_get(emoji_label_, Hammer) == nullptr) {
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, emoji_label_);
+            lv_anim_set_exec_cb(&a, Hammer);
+            lv_anim_set_values(&a, -120, 60);  // 0.1° 單位：往下敲快、抬起慢
+            lv_anim_set_duration(&a, 150);
+            lv_anim_set_reverse_duration(&a, 350);
+            lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+            lv_anim_start(&a);
+        }
+        return true;
     }
 
     virtual void SetupUI() override {

@@ -35,6 +35,7 @@ static void HandleLine(const std::string& line) {
         app.Schedule([]() {
             auto display = Board::GetInstance().GetDisplay();
             display->SetStatus("燒錄中");
+            display->SetEmotion("download");  // yunliao-s3 顯示施工圖示
             display->SetChatMessage("system", "接線燒錄中，請勿拔線");
         });
     }
