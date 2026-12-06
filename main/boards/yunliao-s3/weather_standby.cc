@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <ctime>
 
+#include "application.h"
+#include "assets/lang_config.h"
 #include "board.h"
 #include "display.h"
 #include "lvgl_theme.h"
@@ -16,12 +18,41 @@
 #define TAG "WeatherStandby"
 
 LV_FONT_DECLARE(lv_font_montserrat_48);
+LV_FONT_DECLARE(font_weather_48);  // font_weather_*.c：Material Symbols Rounded 子集，lv_font_conv 參數見各檔檔頭 Opts
+LV_FONT_DECLARE(font_weather_24);
+
+// Material Symbols codepoint（UTF-8）
+#define ICON_SUNNY "\xEE\xA0\x9A"                // e81a
+#define ICON_CLEAR_NIGHT "\xEF\x85\x99"          // f159 bedtime
+#define ICON_PARTLY_DAY "\xEF\x85\xB2"           // f172
+#define ICON_PARTLY_NIGHT "\xEF\x85\xB4"         // f174
+#define ICON_CLOUD "\xEF\x85\x9C"                // f15c
+#define ICON_RAINY "\xEF\x85\xB6"                // f176
+#define ICON_THUNDER "\xEE\xAF\x9B"              // ebdb
+#define ICON_FOGGY "\xEE\xA0\x98"                // e818
+#define ICON_SNOWY "\xEE\x8B\x8D"                // e2cd
+#define ICON_ALARM "\xEE\xA1\x95"                // e855
 
 static constexpr int kRefreshOkMs = 15 * 60 * 1000;
 static constexpr int kRefreshRetryMs = 60 * 1000;
 static const char* const kWeekday[] = {"日", "一", "二", "三", "四", "五", "六"};
 
-WeatherStandby::WeatherStandby(Display* display) : display_(display) {
+const char* WeatherStandby::Icon(const std::string& wx, bool night, uint32_t* color) {
+    auto has = [&wx](const char* s) { return wx.find(s) != std::string::npos; };
+    // 先看最嚴重的現象：「多雲短暫陣雨或雷雨」要顯示雷雨
+    if (has("雷")) { *color = 0xFFD54F; return ICON_THUNDER; }
+    if (has("雪")) { *color = 0xE0F7FA; return ICON_SNOWY; }
+    if (has("雨")) { *color = 0x4FC3F7; return ICON_RAINY; }
+    if (has("霧")) { *color = 0xB0BEC5; return ICON_FOGGY; }
+    if (has("晴") && has("雲")) { *color = 0xFFCA28; return night ? ICON_PARTLY_NIGHT : ICON_PARTLY_DAY; }
+    if (has("晴")) { *color = night ? 0xFFF59D : 0xFFB300; return night ? ICON_CLEAR_NIGHT : ICON_SUNNY; }
+    if (has("多雲")) { *color = 0xCFD8DC; return night ? ICON_PARTLY_NIGHT : ICON_PARTLY_DAY; }
+    *color = 0xB0BEC5;  // 陰天與其他
+    return ICON_CLOUD;
+}
+
+WeatherStandby::WeatherStandby(Display* display, std::function<std::string()> next_alarm)
+    : display_(display), next_alarm_(std::move(next_alarm)) {
     Settings settings("weather", false);
     location_ = settings.GetString("county");
 }
@@ -110,6 +141,31 @@ bool WeatherStandby::Fetch(const std::string& url, WeatherData& out, int& status
     return true;
 }
 
+void WeatherStandby::CheckRain(const WeatherData& d) {
+    bool rain = !d.pop.empty() && atoi(d.pop.c_str()) >= kRainThreshold;
+    if (!rain) {
+        rain_alerted_ = false;
+        return;
+    }
+    time_t now = time(nullptr);
+    struct tm tm_now;
+    localtime_r(&now, &tm_now);
+    // ponytail: 夜間（22–7 點）不出聲，門檻與時段寫死；要可調再做成 MCP 設定
+    if (rain_alerted_ || tm_now.tm_hour < 7 || tm_now.tm_hour >= 22) {
+        return;
+    }
+    rain_alerted_ = true;
+    std::string msg = d.county + "未來 3 小時降雨機率 " + d.pop + "%，出門記得帶傘";
+    ESP_LOGI(TAG, "rain alert: %s", msg.c_str());
+    auto& app = Application::GetInstance();
+    app.Schedule([msg]() {
+        auto& app = Application::GetInstance();
+        if (app.GetDeviceState() == kDeviceStateIdle) {
+            app.Alert("降雨提醒", msg.c_str(), "neutral", Lang::Sounds::OGG_POPUP);
+        }
+    });
+}
+
 void WeatherStandby::FetchTask(void* arg) {
     auto self = static_cast<WeatherStandby*>(arg);
     vTaskDelay(pdMS_TO_TICKS(15000));  // 開機先讓網路與啟用流程跑完
@@ -123,7 +179,9 @@ void WeatherStandby::FetchTask(void* arg) {
         }
         bool ok = self->Fetch(url, fresh, status, body);
         if (ok) {
-            ESP_LOGI(TAG, "%s %s %s°C", fresh.county.c_str(), fresh.wx.c_str(), fresh.temp.c_str());
+            ESP_LOGI(TAG, "%s %s %s°C pop=%s", fresh.county.c_str(), fresh.wx.c_str(), fresh.temp.c_str(),
+                     fresh.pop.c_str());
+            self->CheckRain(fresh);
             std::lock_guard<std::mutex> lock(self->mutex_);
             self->data_ = std::move(fresh);
         }
@@ -233,6 +291,16 @@ void WeatherStandby::Build() {
     clock_ = MakeLabel(root_, &lv_font_montserrat_48, white);
     lv_obj_align(clock_, LV_ALIGN_TOP_LEFT, 0, 26);
 
+    // 下一個鬧鐘：頂列中間
+    alarm_icon_ = MakeLabel(root_, &font_weather_24, white);
+    lv_label_set_text(alarm_icon_, ICON_ALARM);
+    lv_obj_align(alarm_icon_, LV_ALIGN_TOP_MID, -10, -2);
+    alarm_ = MakeLabel(root_, text, white);
+    lv_obj_align(alarm_, LV_ALIGN_TOP_MID, 34, 0);
+
+    icon_ = MakeLabel(root_, &font_weather_48, white);
+    lv_obj_align(icon_, LV_ALIGN_TOP_LEFT, 140, 26);
+
     temp_ = MakeLabel(root_, &lv_font_montserrat_48, white);
     lv_obj_align(temp_, LV_ALIGN_TOP_RIGHT, -26, 26);
     lv_obj_t* unit = MakeLabel(root_, text, white);
@@ -244,14 +312,24 @@ void WeatherStandby::Build() {
     lv_label_set_long_mode(detail_, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_align(detail_, LV_ALIGN_TOP_LEFT, 0, 88);
 
-    // 未來 3 天：三欄
+    // 降雨提醒橫幅（平常隱藏）
+    rain_ = MakeLabel(root_, text, lv_color_hex(0x4FC3F7));
+    lv_obj_set_width(rain_, LV_PCT(100));
+    lv_label_set_long_mode(rain_, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_align(rain_, LV_ALIGN_TOP_LEFT, 0, 114);
+
+    // 未來 3 天：三欄，每欄「週一／圖示／高低溫」
     for (int i = 0; i < 3; i++) {
-        day_labels_[i] = MakeLabel(root_, text, white);
-        lv_obj_set_width(day_labels_[i], LV_PCT(32));
-        lv_obj_set_style_text_align(day_labels_[i], LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_long_mode(day_labels_[i], LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_align(day_labels_[i], LV_ALIGN_BOTTOM_LEFT, 0, 0);
-        lv_obj_set_x(day_labels_[i], lv_pct(34 * i));
+        lv_obj_t* col = lv_obj_create(root_);
+        lv_obj_remove_style_all(col);
+        lv_obj_set_size(col, LV_PCT(33), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_align(col, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+        lv_obj_set_x(col, lv_pct(33 * i));
+        day_labels_[i] = MakeLabel(col, text, grey);
+        day_icons_[i] = MakeLabel(col, &font_weather_24, white);
+        day_temps_[i] = MakeLabel(col, text, white);
     }
 
     clock_timer_ = lv_timer_create([](lv_timer_t* t) {
@@ -277,11 +355,6 @@ void WeatherStandby::RenderClock() {
     lv_label_set_text(date_, buf);
 }
 
-// 「多雲時晴/多雲」只取前段，太長的天氣描述在小欄位放不下
-static std::string ShortWx(const std::string& wx) {
-    return wx.substr(0, wx.find('/'));
-}
-
 void WeatherStandby::Render() {
     RenderClock();
     WeatherData d;
@@ -289,14 +362,37 @@ void WeatherStandby::Render() {
         std::lock_guard<std::mutex> lock(mutex_);
         d = data_;
     }
+    std::string alarm = next_alarm_ ? next_alarm_() : "";
+    lv_label_set_text(alarm_, alarm.c_str());
+    if (alarm.empty()) {
+        lv_obj_add_flag(alarm_icon_, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_flag(alarm_icon_, LV_OBJ_FLAG_HIDDEN);
+    }
     if (!d.valid) {
         lv_label_set_text(county_, "");
         lv_label_set_text(temp_, "--");
+        lv_label_set_text(icon_, "");
         lv_label_set_text(detail_, "天氣更新中");
-        for (auto label : day_labels_) {
-            lv_label_set_text(label, "");
+        lv_obj_add_flag(rain_, LV_OBJ_FLAG_HIDDEN);
+        for (int i = 0; i < 3; i++) {
+            lv_label_set_text(day_labels_[i], "");
+            lv_label_set_text(day_icons_[i], "");
+            lv_label_set_text(day_temps_[i], "");
         }
         return;
+    }
+    time_t now_t = time(nullptr);
+    struct tm tm_n;
+    localtime_r(&now_t, &tm_n);
+    uint32_t color;
+    lv_label_set_text(icon_, Icon(d.wx, tm_n.tm_hour >= 18 || tm_n.tm_hour < 6, &color));
+    lv_obj_set_style_text_color(icon_, lv_color_hex(color), 0);
+    if (!d.pop.empty() && atoi(d.pop.c_str()) >= kRainThreshold) {
+        lv_label_set_text(rain_, ("未來 3 小時降雨 " + d.pop + "%，記得帶傘").c_str());
+        lv_obj_remove_flag(rain_, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(rain_, LV_OBJ_FLAG_HIDDEN);
     }
     lv_label_set_text(county_, d.county.c_str());
     lv_label_set_text(temp_, d.temp.empty() ? "--" : d.temp.c_str());
@@ -327,13 +423,22 @@ void WeatherStandby::Render() {
         tm_day.tm_mday = dd;
         tm_day.tm_hour = 12;
         mktime(&tm_day);  // 算出 tm_wday
-        // ponytail: 未來幾天只放天氣與高低溫（欄寬約 98px）；降雨機率要放就得改兩欄或縮字
-        std::string text = std::string("週") + kWeekday[tm_day.tm_wday] + "\n" + ShortWx(day.wx) + "\n" +
-                           day.min + "-" + day.max + "°";
-        lv_label_set_text(day_labels_[shown++], text.c_str());
+        std::string name = std::string("週") + kWeekday[tm_day.tm_wday];
+        lv_label_set_text(day_labels_[shown], name.c_str());
+        uint32_t day_color;
+        lv_label_set_text(day_icons_[shown], Icon(day.wx, false, &day_color));
+        lv_obj_set_style_text_color(day_icons_[shown], lv_color_hex(day_color), 0);
+        std::string range = day.min + "-" + day.max + "°";
+        if (!day.pop.empty() && atoi(day.pop.c_str()) >= 30) {
+            range += " " + day.pop + "%";
+        }
+        lv_label_set_text(day_temps_[shown], range.c_str());
+        shown++;
     }
     for (; shown < 3; shown++) {
         lv_label_set_text(day_labels_[shown], "");
+        lv_label_set_text(day_icons_[shown], "");
+        lv_label_set_text(day_temps_[shown], "");
     }
 }
 

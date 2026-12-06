@@ -4,6 +4,7 @@
 
 #include <lvgl.h>
 
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -22,7 +23,8 @@ struct WeatherData {
 
 class WeatherStandby {
 public:
-    explicit WeatherStandby(Display* display);
+    // next_alarm：待機畫面顯示下一個鬧鐘（例如「07:00」），沒有回空字串
+    WeatherStandby(Display* display, std::function<std::string()> next_alarm);
     void Start();  // 啟動背景更新（URL 空白時不啟動，只顯示時鐘）
     void Show();
     void Hide();
@@ -33,9 +35,14 @@ public:
 
     // 解析 /xiaozhi/weather 的 JSON；格式不符回 false
     static bool Parse(const std::string& body, WeatherData& out);
+    // CWA 天氣描述 → Material Symbols 圖示（UTF-8）與顏色
+    static const char* Icon(const std::string& wx, bool night, uint32_t* color);
+    static constexpr int kRainThreshold = 60;  // 未來 3 小時降雨機率達此值顯示提醒
 
 private:
     Display* display_;
+    std::function<std::string()> next_alarm_;
+    bool rain_alerted_ = false;  // 降雨提醒只在跨過門檻時跳一次
     std::mutex mutex_;
     WeatherData data_;
     std::string location_;  // 使用者設定的縣市（NVS weather/county）；空白＝CONFIG_WEATHER_URL 原樣
@@ -47,13 +54,20 @@ private:
     lv_obj_t* county_ = nullptr;
     lv_obj_t* temp_ = nullptr;
     lv_obj_t* detail_ = nullptr;
+    lv_obj_t* icon_ = nullptr;
+    lv_obj_t* rain_ = nullptr;        // 降雨提醒橫幅
+    lv_obj_t* alarm_icon_ = nullptr;
+    lv_obj_t* alarm_ = nullptr;
     lv_obj_t* day_labels_[3] = {};
+    lv_obj_t* day_icons_[3] = {};
+    lv_obj_t* day_temps_[3] = {};
     lv_timer_t* clock_timer_ = nullptr;
 
     void Build();          // 需持有 LVGL 鎖
     void Render();         // 需持有 LVGL 鎖
     void RenderClock();    // 需持有 LVGL 鎖
     std::string Url();     // 需持有 mutex_
+    void CheckRain(const WeatherData& d);
     bool Fetch(const std::string& url, WeatherData& out, int& status, std::string& body);
     static void FetchTask(void* arg);
 };

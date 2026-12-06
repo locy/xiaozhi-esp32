@@ -11,6 +11,7 @@
 #include "lvgl_theme.h"
 #include "power_manager.h"
 #include "weather_standby.h"
+#include "alarm.h"
 #include "power_save_timer.h"
 #include "mcp_server.h"
 
@@ -48,6 +49,7 @@ class YunliaoS3 : public DualNetworkBoard {
     PowerSaveTimer* power_save_timer_;
     PowerManager* power_manager_;
     WeatherStandby* weather_standby_ = nullptr;
+    AlarmManager* alarm_ = nullptr;
     static constexpr int kStandbyBrightness = 30;  // 天氣待機畫面亮度（原本省電只調到 10，看不清楚）
 
     void InitializePowerSaveTimer() {
@@ -111,6 +113,9 @@ class YunliaoS3 : public DualNetworkBoard {
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
             power_save_timer_->WakeUp();
+            if (alarm_ && alarm_->StopRinging()) {
+                return;  // 鬧鐘響時按鍵只停鈴，不進對話
+            }
             auto& app = Application::GetInstance();
             app.ToggleChatState();
         });
@@ -209,6 +214,61 @@ class YunliaoS3 : public DualNetworkBoard {
                 return message;
             });
 
+        mcp_server.AddTool("self.alarm.set_alarm",
+            "設定鬧鐘：在指定的時:分響鈴（24 小時制，例如早上 7 點＝7:00、晚上 9 點半＝21:30）。"
+            "repeat_daily=true 表示每天重複。label 是鬧鐘名稱，例如「起床」，可空白。"
+            "Set an alarm at hour:minute (24h).",
+            PropertyList({
+                Property("hour", kPropertyTypeInteger, 0, 23),
+                Property("minute", kPropertyTypeInteger, 0, 59),
+                Property("repeat_daily", kPropertyTypeBoolean, false),
+                Property("label", kPropertyTypeString, std::string(""))
+            }), [this](const PropertyList& p) -> ToolResult {
+                std::string msg = alarm_->AddAlarm(p["hour"].value<int>(), p["minute"].value<int>(),
+                                                   p["repeat_daily"].value<bool>(), p["label"].value<std::string>());
+                if (msg.empty()) {
+                    return std::unexpected("無法設定：裝置尚未校時，或鬧鐘已達 10 個上限");
+                }
+                return msg;
+            });
+
+        mcp_server.AddTool("self.alarm.set_timer",
+            "倒數計時器：seconds 秒後響鈴（例如 3 分鐘＝180）。label 可空白。Start a countdown timer.",
+            PropertyList({
+                Property("seconds", kPropertyTypeInteger, 1, 86400),
+                Property("label", kPropertyTypeString, std::string(""))
+            }), [this](const PropertyList& p) -> ToolResult {
+                std::string msg = alarm_->AddTimer(p["seconds"].value<int>(), p["label"].value<std::string>());
+                if (msg.empty()) {
+                    return std::unexpected("無法設定：裝置尚未校時，或鬧鐘已達 10 個上限");
+                }
+                return msg;
+            });
+
+        mcp_server.AddTool("self.alarm.list",
+            "列出目前所有鬧鐘與計時器（含編號）。List alarms and timers.",
+            PropertyList(), [this](const PropertyList& p) -> ToolResult {
+                return alarm_->List();
+            });
+
+        mcp_server.AddTool("self.alarm.cancel",
+            "取消鬧鐘或計時器：id 為 self.alarm.list 列出的編號，0 表示全部取消。不知道編號先呼叫 list。",
+            PropertyList({
+                Property("id", kPropertyTypeInteger, 0, 100000)
+            }), [this](const PropertyList& p) -> ToolResult {
+                std::string msg = alarm_->Cancel(p["id"].value<int>());
+                if (msg.empty()) {
+                    return std::unexpected("找不到這個編號的鬧鐘");
+                }
+                return msg;
+            });
+
+        mcp_server.AddTool("self.alarm.stop",
+            "停止正在響的鬧鐘或計時器鈴聲。Stop the ringing alarm.",
+            PropertyList(), [this](const PropertyList& p) -> ToolResult {
+                return alarm_->StopRinging() ? "已停止鈴聲" : "目前沒有鬧鐘在響";
+            });
+
         mcp_server.AddTool("self.weather.get_location",
             "查詢螢幕天氣待機畫面目前顯示的地點與天氣。Get the location shown on the weather standby screen.",
             PropertyList(), [this](const PropertyList& properties) -> ToolResult {
@@ -251,8 +311,13 @@ class YunliaoS3 : public DualNetworkBoard {
         InitializePowerSaveTimer();
         InitializeSpi();
         InitializeSt7789Display();
-        weather_standby_ = new WeatherStandby(display_);
+        alarm_ = new AlarmManager();
+        weather_standby_ = new WeatherStandby(display_, [this]() { return alarm_->NextText(); });
         weather_standby_->Start();
+        alarm_->Start([this](const std::string&) {
+            power_save_timer_->WakeUp();  // 離開待機畫面、亮螢幕
+            GetBacklight()->RestoreBrightness();
+        });
         // 原本充電時停用省電計時器（也就不會進待機）；改成一律啟用，充電時只是不關機
         power_manager_->OnChargingStatusDisChanged([](bool is_discharging) {
             ESP_LOGI(TAG, "discharging=%d", is_discharging);

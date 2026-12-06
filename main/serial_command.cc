@@ -11,6 +11,7 @@
 #include "application.h"
 #include "board.h"
 #include "display.h"
+#include "mcp_server.h"
 
 static const char* TAG = "SerialCmd";
 static constexpr size_t kMaxLine = 512;
@@ -24,6 +25,11 @@ static void HandleLine(const std::string& line) {
         if (!app.UpgradeFirmware(url, "serial")) {
             ESP_LOGE(TAG, "serial OTA failed");
         }
+    } else if (line.rfind("@@mcp ", 0) == 0) {
+        // 測試用：直接呼叫裝置端 MCP（JSON-RPC），回應只寫 log，不送 server
+        McpServer::GetInstance().ParseMessage(line.substr(6), [](const std::string& resp) {
+            ESP_LOGI(TAG, "mcp: %s", resp.c_str());
+        });
     } else if (line == "@@flashing") {
         ESP_LOGI(TAG, "wired flashing announced");
         app.Schedule([]() {
