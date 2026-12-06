@@ -12,6 +12,7 @@ struct AlarmItem {
     int id = 0;
     time_t at = 0;       // 下次觸發時間
     bool daily = false;  // 每天重複
+    bool timer = false;  // 倒數計時器（畫面顯示倒數）
     std::string label;
 };
 
@@ -27,7 +28,8 @@ public:
     std::string AddTimer(int seconds, const std::string& label);
     std::string List();
     std::string Cancel(int id);  // id=0 取消全部
-    std::string NextText();      // 待機畫面用，例如「07:00 起床」；沒有回空字串
+    std::string NextText();      // 下一個鬧鐘（不含計時器），例如「07:00」；沒有回空字串
+    std::string TimerText();     // 最近的計時器倒數，例如「計時 02:35 煮麵」；沒有回空字串
     bool StopRinging();          // 有在響才回 true
     bool IsRinging() const { return ringing_; }
 
@@ -39,9 +41,11 @@ private:
     std::vector<AlarmItem> items_;
     int next_id_ = 1;
     volatile bool ringing_ = false;
+    bool status_shown_ = false;  // 一般畫面狀態列正顯示倒數
     RingCallback on_ring_;
 
     void Save();  // 需持有 mutex_
     static void Task(void* arg);
     void Ring(const std::string& label);
+    void UpdateStatusBar();
 };

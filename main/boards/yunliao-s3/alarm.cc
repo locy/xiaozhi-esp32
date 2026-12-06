@@ -10,6 +10,8 @@
 
 #include "application.h"
 #include "assets/lang_config.h"
+#include "board.h"
+#include "display.h"
 #include "settings.h"
 
 #define TAG "Alarm"
@@ -42,6 +44,7 @@ AlarmManager::AlarmManager() {
         cJSON* at = cJSON_GetObjectItem(item, "at");
         a.at = cJSON_IsNumber(at) ? static_cast<time_t>(at->valuedouble) : 0;
         a.daily = cJSON_IsTrue(cJSON_GetObjectItem(item, "daily"));
+        a.timer = cJSON_IsTrue(cJSON_GetObjectItem(item, "timer"));
         cJSON* label = cJSON_GetObjectItem(item, "label");
         a.label = cJSON_IsString(label) ? label->valuestring : "";
         if (a.id > 0 && a.at > 0) {
@@ -60,6 +63,7 @@ void AlarmManager::Save() {
         cJSON_AddNumberToObject(item, "id", a.id);
         cJSON_AddNumberToObject(item, "at", static_cast<double>(a.at));
         cJSON_AddBoolToObject(item, "daily", a.daily);
+        cJSON_AddBoolToObject(item, "timer", a.timer);
         cJSON_AddStringToObject(item, "label", a.label.c_str());
         cJSON_AddItemToArray(root, item);
     }
@@ -93,7 +97,7 @@ std::string AlarmManager::AddAlarm(int hour, int minute, bool daily, const std::
     if (static_cast<int>(items_.size()) >= kMaxItems) {
         return "";
     }
-    AlarmItem a{next_id_++, NextOccurrence(now, hour, minute), daily, label};
+    AlarmItem a{next_id_++, NextOccurrence(now, hour, minute), daily, false, label};
     items_.push_back(a);
     Save();
     char buf[160];
@@ -111,7 +115,7 @@ std::string AlarmManager::AddTimer(int seconds, const std::string& label) {
     if (static_cast<int>(items_.size()) >= kMaxItems) {
         return "";
     }
-    AlarmItem a{next_id_++, now + seconds, false, label.empty() ? "計時結束" : label};
+    AlarmItem a{next_id_++, now + seconds, false, true, label.empty() ? "計時結束" : label};
     items_.push_back(a);
     Save();
     char buf[160];
@@ -155,11 +159,58 @@ std::string AlarmManager::Cancel(int id) {
 
 std::string AlarmManager::NextText() {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = std::min_element(items_.begin(), items_.end(), [](auto& a, auto& b) { return a.at < b.at; });
-    if (it == items_.end()) {
+    const AlarmItem* next = nullptr;
+    for (const auto& a : items_) {
+        if (!a.timer && (next == nullptr || a.at < next->at)) {
+            next = &a;
+        }
+    }
+    return next ? Hhmm(next->at) : "";
+}
+
+std::string AlarmManager::TimerText() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const AlarmItem* next = nullptr;
+    for (const auto& a : items_) {
+        if (a.timer && (next == nullptr || a.at < next->at)) {
+            next = &a;
+        }
+    }
+    if (next == nullptr) {
         return "";
     }
-    return Hhmm(it->at);
+    long left = std::max<long>(0, static_cast<long>(next->at - time(nullptr)));
+    char buf[96];
+    if (left >= 3600) {
+        snprintf(buf, sizeof(buf), "計時 %ld:%02ld:%02ld", left / 3600, left / 60 % 60, left % 60);
+    } else {
+        snprintf(buf, sizeof(buf), "計時 %02ld:%02ld", left / 60, left % 60);
+    }
+    std::string out = buf;
+    if (next->label != "計時結束") {
+        out += " " + next->label;
+    }
+    return out;
+}
+
+// 閒置時把一般畫面狀態列的「待命」換成倒數；沒有計時器就還原
+void AlarmManager::UpdateStatusBar() {
+    auto& app = Application::GetInstance();
+    if (ringing_ || app.GetDeviceState() != kDeviceStateIdle) {
+        status_shown_ = false;  // 對話中狀態列歸 Application 管
+        return;
+    }
+    std::string text = TimerText();
+    if (text.empty() && !status_shown_) {
+        return;
+    }
+    status_shown_ = !text.empty();
+    app.Schedule([text]() {
+        auto& app = Application::GetInstance();
+        if (app.GetDeviceState() == kDeviceStateIdle) {
+            Board::GetInstance().GetDisplay()->SetStatus(text.empty() ? Lang::Strings::STANDBY : text.c_str());
+        }
+    });
 }
 
 bool AlarmManager::StopRinging() {
@@ -231,6 +282,7 @@ void AlarmManager::Task(void* arg) {
         if (fire) {
             self->Ring(label);
         }
+        self->UpdateStatusBar();
     }
 }
 

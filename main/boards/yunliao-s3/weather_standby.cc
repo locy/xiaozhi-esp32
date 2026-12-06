@@ -51,8 +51,9 @@ const char* WeatherStandby::Icon(const std::string& wx, bool night, uint32_t* co
     return ICON_CLOUD;
 }
 
-WeatherStandby::WeatherStandby(Display* display, std::function<std::string()> next_alarm)
-    : display_(display), next_alarm_(std::move(next_alarm)) {
+WeatherStandby::WeatherStandby(Display* display, std::function<std::string()> next_alarm,
+                               std::function<std::string()> timer_text)
+    : display_(display), next_alarm_(std::move(next_alarm)), timer_text_(std::move(timer_text)) {
     Settings settings("weather", false);
     location_ = settings.GetString("county");
 }
@@ -333,8 +334,8 @@ void WeatherStandby::Build() {
     }
 
     clock_timer_ = lv_timer_create([](lv_timer_t* t) {
-        static_cast<WeatherStandby*>(lv_timer_get_user_data(t))->RenderClock();
-    }, 10000, this);
+        static_cast<WeatherStandby*>(lv_timer_get_user_data(t))->RenderTick();
+    }, 1000, this);
     lv_timer_pause(clock_timer_);
     lv_obj_add_flag(root_, LV_OBJ_FLAG_HIDDEN);
 }
@@ -355,13 +356,8 @@ void WeatherStandby::RenderClock() {
     lv_label_set_text(date_, buf);
 }
 
-void WeatherStandby::Render() {
+void WeatherStandby::RenderTick() {
     RenderClock();
-    WeatherData d;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        d = data_;
-    }
     std::string alarm = next_alarm_ ? next_alarm_() : "";
     lv_label_set_text(alarm_, alarm.c_str());
     if (alarm.empty()) {
@@ -369,12 +365,33 @@ void WeatherStandby::Render() {
     } else {
         lv_obj_remove_flag(alarm_icon_, LV_OBJ_FLAG_HIDDEN);
     }
+    std::string timer = timer_text_ ? timer_text_() : "";
+    if (!timer.empty()) {
+        lv_obj_set_style_text_color(rain_, lv_color_hex(0xFFB74D), 0);
+        lv_label_set_text(rain_, timer.c_str());
+        lv_obj_remove_flag(rain_, LV_OBJ_FLAG_HIDDEN);
+    } else if (!rain_text_.empty()) {
+        lv_obj_set_style_text_color(rain_, lv_color_hex(0x4FC3F7), 0);
+        lv_label_set_text(rain_, rain_text_.c_str());
+        lv_obj_remove_flag(rain_, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(rain_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void WeatherStandby::Render() {
+    WeatherData d;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        d = data_;
+    }
     if (!d.valid) {
+        rain_text_.clear();
+        RenderTick();
         lv_label_set_text(county_, "");
         lv_label_set_text(temp_, "--");
         lv_label_set_text(icon_, "");
         lv_label_set_text(detail_, "天氣更新中");
-        lv_obj_add_flag(rain_, LV_OBJ_FLAG_HIDDEN);
         for (int i = 0; i < 3; i++) {
             lv_label_set_text(day_labels_[i], "");
             lv_label_set_text(day_icons_[i], "");
@@ -388,12 +405,10 @@ void WeatherStandby::Render() {
     uint32_t color;
     lv_label_set_text(icon_, Icon(d.wx, tm_n.tm_hour >= 18 || tm_n.tm_hour < 6, &color));
     lv_obj_set_style_text_color(icon_, lv_color_hex(color), 0);
-    if (!d.pop.empty() && atoi(d.pop.c_str()) >= kRainThreshold) {
-        lv_label_set_text(rain_, ("未來 3 小時降雨 " + d.pop + "%，記得帶傘").c_str());
-        lv_obj_remove_flag(rain_, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(rain_, LV_OBJ_FLAG_HIDDEN);
-    }
+    rain_text_ = !d.pop.empty() && atoi(d.pop.c_str()) >= kRainThreshold
+                     ? "未來 3 小時降雨 " + d.pop + "%，記得帶傘"
+                     : "";
+    RenderTick();
     lv_label_set_text(county_, d.county.c_str());
     lv_label_set_text(temp_, d.temp.empty() ? "--" : d.temp.c_str());
     std::string detail = d.wx + "  體感 " + d.feel + "°  濕度 " + d.hum + "%";

@@ -23,8 +23,9 @@ struct WeatherData {
 
 class WeatherStandby {
 public:
-    // next_alarm：待機畫面顯示下一個鬧鐘（例如「07:00」），沒有回空字串
-    WeatherStandby(Display* display, std::function<std::string()> next_alarm);
+    // next_alarm：下一個鬧鐘（例如「07:00」）；timer_text：計時器倒數。沒有都回空字串
+    WeatherStandby(Display* display, std::function<std::string()> next_alarm,
+                   std::function<std::string()> timer_text);
     void Start();  // 啟動背景更新（URL 空白時不啟動，只顯示時鐘）
     void Show();
     void Hide();
@@ -42,6 +43,8 @@ public:
 private:
     Display* display_;
     std::function<std::string()> next_alarm_;
+    std::function<std::string()> timer_text_;
+    std::string rain_text_;  // 降雨橫幅文字（空＝不顯示），Render 時算好
     bool rain_alerted_ = false;  // 降雨提醒只在跨過門檻時跳一次
     std::mutex mutex_;
     WeatherData data_;
@@ -55,7 +58,7 @@ private:
     lv_obj_t* temp_ = nullptr;
     lv_obj_t* detail_ = nullptr;
     lv_obj_t* icon_ = nullptr;
-    lv_obj_t* rain_ = nullptr;        // 降雨提醒橫幅
+    lv_obj_t* rain_ = nullptr;        // 狀態列：計時器倒數優先，否則降雨提醒
     lv_obj_t* alarm_icon_ = nullptr;
     lv_obj_t* alarm_ = nullptr;
     lv_obj_t* day_labels_[3] = {};
@@ -66,6 +69,7 @@ private:
     void Build();          // 需持有 LVGL 鎖
     void Render();         // 需持有 LVGL 鎖
     void RenderClock();    // 需持有 LVGL 鎖
+    void RenderTick();     // 每秒：時鐘、鬧鐘、計時器倒數／降雨列；需持有 LVGL 鎖
     std::string Url();     // 需持有 mutex_
     void CheckRain(const WeatherData& d);
     bool Fetch(const std::string& url, WeatherData& out, int& status, std::string& body);

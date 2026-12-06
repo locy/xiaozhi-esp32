@@ -312,7 +312,8 @@ class YunliaoS3 : public DualNetworkBoard {
         InitializeSpi();
         InitializeSt7789Display();
         alarm_ = new AlarmManager();
-        weather_standby_ = new WeatherStandby(display_, [this]() { return alarm_->NextText(); });
+        weather_standby_ = new WeatherStandby(
+            display_, [this]() { return alarm_->NextText(); }, [this]() { return alarm_->TimerText(); });
         weather_standby_->Start();
         alarm_->Start([this](const std::string&) {
             power_save_timer_->WakeUp();  // 離開待機畫面、亮螢幕
