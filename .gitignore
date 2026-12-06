@@ -1,5 +1,6 @@
 tmp/
-components/
+components/*
+!components/xiaozhi-fonts/
 managed_components/
 build/
 dist/

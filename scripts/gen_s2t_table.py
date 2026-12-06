@@ -13,13 +13,14 @@ from pathlib import Path
 from opencc import OpenCC
 
 ROOT = Path(__file__).resolve().parent.parent
-CHARSET = next(ROOT.glob("managed_components/*xiaozhi-fonts/charsets/common.json"))
+# 專案內含繁體的字型（scripts/build_tw_font.py 產生）
+CHARSET = ROOT / "components" / "xiaozhi-fonts" / "charsets" / "common.json"
 OUT = ROOT / "main" / "display" / "s2t_table.h"
 
 
 def main() -> None:
     font = {chr(c) for c in json.loads(CHARSET.read_text(encoding="utf-8"))["codepoints"]}
-    st = Path(OpenCC.__module__ and __import__("opencc").__file__).parent / "dictionary" / "STCharacters.txt"
+    st = Path(__import__("opencc").__file__).parent / "dictionary" / "STCharacters.txt"
     cc = OpenCC("s2tw")  # 單字取第一候選 + 台灣異體（裏→裡 等）
     pairs = []
     for line in st.read_text(encoding="utf-8").splitlines():

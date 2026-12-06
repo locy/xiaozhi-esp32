@@ -5,7 +5,9 @@
         {
             "name": "yunliao-s3",
             "sdkconfig_append": [
-                "CONFIG_USE_DEVICE_AEC=y"
+                "CONFIG_USE_DEVICE_AEC=y",
+                "CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32",
+                "CONFIG_LWIP_UDP_RECVMBOX_SIZE=32"
             ]
         }
     ]

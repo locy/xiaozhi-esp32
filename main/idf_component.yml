@@ -37,7 +37,10 @@ dependencies:
     version: ~0.7.1
     rules:
     - if: target not in [esp32]
-  78/xiaozhi-fonts: ~2.0.0
+  78/xiaozhi-fonts:
+    version: ~2.0.0
+    # 改用專案內含繁體字的字型（scripts/build_tw_font.py 產生）
+    override_path: ../components/xiaozhi-fonts
   espressif/led_strip: ~3.0.3
   espressif/esp_codec_dev: ~1.6.2
   espressif/esp-sr: ==2.4.7

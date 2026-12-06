@@ -1,6 +1,6 @@
 // 對話文字簡轉繁（台灣用字）：xiaozhi server 的 STT／LLM 文字是簡體，zh-TW 介面顯示前轉換。
 // ponytail: 單字對照（取最常用候選），一簡多繁（干→乾/幹）可能選錯；要更準再換詞組級轉換。
-// ponytail: 只收字型裡有的繁體字（843 組），缺字保留簡體；要補齊就產生含繁體的自訂字型後重跑 gen_s2t_table.py。
+// 字型由 scripts/build_tw_font.py 補進繁體字；對照表只收字型有的字，缺字（擴充 B 區罕用字）保留簡體。
 #pragma once
 #include <algorithm>
 #include <string>
