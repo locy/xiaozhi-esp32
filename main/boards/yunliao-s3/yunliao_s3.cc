@@ -195,6 +195,26 @@ class YunliaoS3 : public DualNetworkBoard {
                 return true;
             });
 
+        mcp_server.AddTool("self.weather.set_location",
+            "設定螢幕天氣待機畫面要顯示哪個臺灣縣市的天氣（例如臺中市、高雄市、台北）。"
+            "使用者要求更改待機畫面、螢幕或桌面天氣的地點時呼叫；只是詢問某地天氣不要呼叫。"
+            "Set the Taiwan county/city shown on the weather standby screen.",
+            PropertyList({
+                Property("location", kPropertyTypeString)
+            }), [this](const PropertyList& properties) -> ToolResult {
+                std::string message;
+                if (!weather_standby_->SetCounty(properties["location"].value<std::string>(), message)) {
+                    return std::unexpected(message);
+                }
+                return message;
+            });
+
+        mcp_server.AddTool("self.weather.get_location",
+            "查詢螢幕天氣待機畫面目前顯示的地點與天氣。Get the location shown on the weather standby screen.",
+            PropertyList(), [this](const PropertyList& properties) -> ToolResult {
+                return weather_standby_->Describe();
+            });
+
         mcp_server.AddTool("self.system.switch_TFT",
             "Switch TFT display mode between normal and inverted colors. This will toggle the IPS mode and reboot the device.",
             PropertyList(), [this](const PropertyList& properties) {

@@ -11,6 +11,7 @@
 #include "board.h"
 #include "display.h"
 #include "lvgl_theme.h"
+#include "settings.h"
 
 #define TAG "WeatherStandby"
 
@@ -20,7 +21,33 @@ static constexpr int kRefreshOkMs = 15 * 60 * 1000;
 static constexpr int kRefreshRetryMs = 60 * 1000;
 static const char* const kWeekday[] = {"日", "一", "二", "三", "四", "五", "六"};
 
-WeatherStandby::WeatherStandby(Display* display) : display_(display) {}
+WeatherStandby::WeatherStandby(Display* display) : display_(display) {
+    Settings settings("weather", false);
+    location_ = settings.GetString("county");
+}
+
+static std::string UrlEncode(const std::string& s) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : s) {
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            out += static_cast<char>(c);
+        } else {
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 0x0F];
+        }
+    }
+    return out;
+}
+
+std::string WeatherStandby::Url() {
+    std::string base = CONFIG_WEATHER_URL;
+    if (location_.empty()) {
+        return base;
+    }
+    return base.substr(0, base.find('?')) + "?county=" + UrlEncode(location_);
+}
 
 static std::string Str(cJSON* obj, const char* key) {
     cJSON* v = cJSON_GetObjectItem(obj, key);
@@ -53,7 +80,8 @@ bool WeatherStandby::Parse(const std::string& body, WeatherData& out) {
     return ok;
 }
 
-bool WeatherStandby::Fetch(WeatherData& out) {
+bool WeatherStandby::Fetch(const std::string& url, WeatherData& out, int& status_out, std::string& body) {
+    status_out = -1;
     auto network = Board::GetInstance().GetNetwork();
     if (network == nullptr) {
         return false;
@@ -63,13 +91,14 @@ bool WeatherStandby::Fetch(WeatherData& out) {
         return false;
     }
     http->SetTimeout(10000);
-    if (!http->Open("GET", CONFIG_WEATHER_URL)) {
+    if (!http->Open("GET", url)) {
         ESP_LOGW(TAG, "open failed");
         return false;
     }
     auto status = http->GetStatusCode();
-    std::string body = http->ReadAll();
+    body = http->ReadAll();
     http->Close();
+    status_out = status ? *status : -1;
     if (!status || *status != 200) {
         ESP_LOGW(TAG, "http status %d", status ? *status : -1);
         return false;
@@ -86,7 +115,13 @@ void WeatherStandby::FetchTask(void* arg) {
     vTaskDelay(pdMS_TO_TICKS(15000));  // 開機先讓網路與啟用流程跑完
     for (;;) {
         WeatherData fresh;
-        bool ok = self->Fetch(fresh);
+        std::string url, body;
+        int status;
+        {
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            url = self->Url();
+        }
+        bool ok = self->Fetch(url, fresh, status, body);
         if (ok) {
             ESP_LOGI(TAG, "%s %s %s°C", fresh.county.c_str(), fresh.wx.c_str(), fresh.temp.c_str());
             std::lock_guard<std::mutex> lock(self->mutex_);
@@ -98,6 +133,66 @@ void WeatherStandby::FetchTask(void* arg) {
         }
         vTaskDelay(pdMS_TO_TICKS(ok ? kRefreshOkMs : kRefreshRetryMs));
     }
+}
+
+// server 錯誤格式 {"success":false,"error":{"message":"..."}}
+static std::string ErrorMessage(const std::string& body) {
+    std::string msg;
+    cJSON* root = cJSON_Parse(body.c_str());
+    cJSON* err = root ? cJSON_GetObjectItem(root, "error") : nullptr;
+    cJSON* m = err ? cJSON_GetObjectItem(err, "message") : nullptr;
+    if (cJSON_IsString(m)) {
+        msg = m->valuestring;
+    }
+    cJSON_Delete(root);
+    return msg;
+}
+
+bool WeatherStandby::SetCounty(const std::string& county, std::string& message) {
+    if (CONFIG_WEATHER_URL[0] == '\0') {
+        message = "這台裝置沒有設定天氣資料來源（CONFIG_WEATHER_URL）";
+        return false;
+    }
+    std::string url;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::string saved = location_;
+        location_ = county;
+        url = Url();
+        location_ = saved;
+    }
+    WeatherData fresh;
+    int status;
+    std::string body;
+    if (!Fetch(url, fresh, status, body)) {
+        std::string reason = ErrorMessage(body);
+        message = status == 422 ? "查不到這個地點，只支援臺灣縣市（例如臺中市、高雄市）"
+                                : "天氣伺服器暫時連不上" + (reason.empty() ? "" : "：" + reason);
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        location_ = fresh.county;  // 存正規化後的名稱（台中→臺中市）
+        data_ = fresh;
+    }
+    Settings settings("weather", true);
+    settings.SetString("county", fresh.county);
+    if (visible_) {
+        DisplayLockGuard lock(display_);
+        Render();
+    }
+    ESP_LOGI(TAG, "county set to %s", fresh.county.c_str());
+    message = "待機畫面天氣地點已改為" + fresh.county + "，目前" + fresh.wx + "，" + fresh.temp + "°C";
+    return true;
+}
+
+std::string WeatherStandby::Describe() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!data_.valid) {
+        return location_.empty() ? "天氣資料尚未取得" : "待機畫面天氣地點：" + location_ + "（資料尚未取得）";
+    }
+    return "待機畫面天氣地點：" + data_.county + "，目前" + data_.wx + "，" + data_.temp + "°C，體感" +
+           data_.feel + "°C，濕度" + data_.hum + "%";
 }
 
 void WeatherStandby::Start() {

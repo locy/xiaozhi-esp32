@@ -27,6 +27,10 @@ public:
     void Show();
     void Hide();
 
+    // 語音（MCP）改地點：用新縣市立即抓一次，成功才存 NVS 並更新畫面。message 回給 AI 轉述。
+    bool SetCounty(const std::string& county, std::string& message);
+    std::string Describe();  // 目前地點與天氣摘要
+
     // 解析 /xiaozhi/weather 的 JSON；格式不符回 false
     static bool Parse(const std::string& body, WeatherData& out);
 
@@ -34,6 +38,7 @@ private:
     Display* display_;
     std::mutex mutex_;
     WeatherData data_;
+    std::string location_;  // 使用者設定的縣市（NVS weather/county）；空白＝CONFIG_WEATHER_URL 原樣
     bool visible_ = false;
 
     lv_obj_t* root_ = nullptr;
@@ -48,6 +53,7 @@ private:
     void Build();          // 需持有 LVGL 鎖
     void Render();         // 需持有 LVGL 鎖
     void RenderClock();    // 需持有 LVGL 鎖
-    bool Fetch(WeatherData& out);
+    std::string Url();     // 需持有 mutex_
+    bool Fetch(const std::string& url, WeatherData& out, int& status, std::string& body);
     static void FetchTask(void* arg);
 };
