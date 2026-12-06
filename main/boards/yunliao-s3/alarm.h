@@ -4,9 +4,12 @@
 
 #include <ctime>
 #include <functional>
+#include <lvgl.h>
 #include <mutex>
 #include <string>
 #include <vector>
+
+class Display;
 
 struct AlarmItem {
     int id = 0;
@@ -21,7 +24,7 @@ public:
     using RingCallback = std::function<void(const std::string& label)>;
 
     AlarmManager();
-    void Start(RingCallback on_ring);
+    void Start(Display* display, RingCallback on_ring);
 
     // hour:minute 的下一次出現；回傳給 AI 轉述的訊息
     std::string AddAlarm(int hour, int minute, bool daily, const std::string& label);
@@ -43,9 +46,13 @@ private:
     volatile bool ringing_ = false;
     bool status_shown_ = false;  // 一般畫面狀態列正顯示倒數
     RingCallback on_ring_;
+    Display* display_ = nullptr;
+    lv_obj_t* ring_screen_ = nullptr;  // 響鈴畫面（全螢幕，搖擺的鬧鐘）
 
     void Save();  // 需持有 mutex_
     static void Task(void* arg);
     void Ring(const std::string& label);
+    void ShowRingScreen(const std::string& label);
+    void HideRingScreen();
     void UpdateStatusBar();
 };

@@ -12,9 +12,13 @@
 #include "assets/lang_config.h"
 #include "board.h"
 #include "display.h"
+#include "lvgl_theme.h"
 #include "settings.h"
 
 #define TAG "Alarm"
+
+LV_FONT_DECLARE(font_alarm_96);  // font_alarm_96.c：Material Symbols「alarm」單一 glyph，參數見檔頭
+#define ICON_ALARM "\xEE\xA1\x95"  // e855
 
 static constexpr int kRingSeconds = 60;
 static constexpr int kMaxItems = 10;
@@ -219,12 +223,71 @@ bool AlarmManager::StopRinging() {
     return was;
 }
 
+static void Wiggle(void* obj, int32_t v) {
+    lv_obj_set_style_transform_rotation(static_cast<lv_obj_t*>(obj), v, 0);
+}
+
+void AlarmManager::ShowRingScreen(const std::string& label) {
+    DisplayLockGuard lock(display_);
+    auto theme = static_cast<LvglTheme*>(display_->GetTheme());
+    const lv_font_t* text = theme->text_font()->font();
+
+    ring_screen_ = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(ring_screen_);
+    lv_obj_set_size(ring_screen_, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(ring_screen_, lv_color_hex(0x1A1A2E), 0);
+    lv_obj_set_style_bg_opa(ring_screen_, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(ring_screen_, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t* icon = lv_label_create(ring_screen_);
+    lv_obj_set_style_text_font(icon, &font_alarm_96, 0);
+    lv_obj_set_style_text_color(icon, lv_color_hex(0xFFB74D), 0);
+    lv_label_set_text(icon, ICON_ALARM);
+    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -36);
+    lv_obj_update_layout(icon);
+    // 以圖示中心為軸左右搖擺 ±15°
+    lv_obj_set_style_transform_pivot_x(icon, lv_obj_get_width(icon) / 2, 0);
+    lv_obj_set_style_transform_pivot_y(icon, lv_obj_get_height(icon) / 2, 0);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, icon);
+    lv_anim_set_exec_cb(&a, Wiggle);
+    lv_anim_set_values(&a, -150, 150);  // 0.1° 單位
+    lv_anim_set_duration(&a, 90);
+    lv_anim_set_reverse_duration(&a, 90);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_start(&a);
+
+    lv_obj_t* title = lv_label_create(ring_screen_);
+    lv_obj_set_style_text_font(title, text, 0);
+    lv_obj_set_style_text_color(title, lv_color_white(), 0);
+    lv_label_set_text(title, label.empty() ? "鬧鐘時間到" : label.c_str());
+    lv_obj_align(title, LV_ALIGN_CENTER, 0, 44);
+
+    lv_obj_t* hint = lv_label_create(ring_screen_);
+    lv_obj_set_style_text_font(hint, text, 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(0x9AA0A6), 0);
+    lv_label_set_text(hint, "按一下按鍵停止");
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -12);
+}
+
+void AlarmManager::HideRingScreen() {
+    DisplayLockGuard lock(display_);
+    if (ring_screen_ != nullptr) {
+        lv_obj_delete(ring_screen_);  // 會一併刪除子物件與其動畫
+        ring_screen_ = nullptr;
+    }
+}
+
 void AlarmManager::Ring(const std::string& label) {
     ESP_LOGI(TAG, "ring: %s", label.c_str());
     auto& app = Application::GetInstance();
     ringing_ = true;
     if (on_ring_) {
-        on_ring_(label);
+        on_ring_(label);  // 先離開待機畫面，響鈴畫面才會在最上層
+    }
+    if (display_ != nullptr) {
+        ShowRingScreen(label);
     }
     std::string text = label.empty() ? "鬧鐘時間到" : label;
     app.Schedule([text]() {
@@ -239,6 +302,9 @@ void AlarmManager::Ring(const std::string& label) {
         app.PlaySound(Lang::Sounds::OGG_POPUP);
     }
     ringing_ = false;
+    if (display_ != nullptr) {
+        HideRingScreen();
+    }
     app.Schedule([]() { Application::GetInstance().DismissAlert(); });
 }
 
@@ -286,7 +352,8 @@ void AlarmManager::Task(void* arg) {
     }
 }
 
-void AlarmManager::Start(RingCallback on_ring) {
+void AlarmManager::Start(Display* display, RingCallback on_ring) {
+    display_ = display;
     on_ring_ = std::move(on_ring);
     xTaskCreate(Task, "alarm", 4096, this, 3, nullptr);
 }

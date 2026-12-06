@@ -315,7 +315,7 @@ class YunliaoS3 : public DualNetworkBoard {
         weather_standby_ = new WeatherStandby(
             display_, [this]() { return alarm_->NextText(); }, [this]() { return alarm_->TimerText(); });
         weather_standby_->Start();
-        alarm_->Start([this](const std::string&) {
+        alarm_->Start(display_, [this](const std::string&) {
             power_save_timer_->WakeUp();  // 離開待機畫面、亮螢幕
             GetBacklight()->RestoreBrightness();
         });
