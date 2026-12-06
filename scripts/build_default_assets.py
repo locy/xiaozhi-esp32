@@ -1072,12 +1072,14 @@ def main():
             "language": language,
             "duration": 3000,  # Default duration in ms
             "threshold": custom_wake_word_config['threshold'],
+            # 多個喚醒詞用「;」分隔，CUSTOM_WAKE_WORD 與 _DISPLAY 一一對應（yunliao-zh-tw 分支）
             "commands": [
-                {
-                    "command": custom_wake_word_config['wake_word'],
-                    "text": custom_wake_word_config['display'],
-                    "action": "wake"
-                }
+                {"command": word.strip(), "text": text.strip(), "action": "wake"}
+                for word, text in zip(
+                    custom_wake_word_config['wake_word'].split(';'),
+                    custom_wake_word_config['display'].split(';'),
+                    strict=True,
+                )
             ]
         }
         print(f"  custom wake word: {custom_wake_word_config['wake_word']} ({custom_wake_word_config['display']})")
