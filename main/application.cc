@@ -1,4 +1,7 @@
 #include "application.h"
+#if CONFIG_LANGUAGE_ZH_TW
+#include "display/s2t.h"
+#endif
 #include "assets.h"
 #include "assets/lang_config.h"
 #include "audio_codec.h"
@@ -687,7 +690,11 @@ void Application::InitializeProtocol() {
                     Schedule([display, message = std::string(text->valuestring),
                               glyphs = std::move(glyphs), bpp]() {
                         display->AddTextGlyphs(glyphs, bpp);
+                        #if CONFIG_LANGUAGE_ZH_TW
+                        display->SetChatMessage("assistant", S2T(message).c_str());
+#else
                         display->SetChatMessage("assistant", message.c_str());
+#endif
                     });
                 }
             }
@@ -703,7 +710,11 @@ void Application::InitializeProtocol() {
                 Schedule([display, message = std::string(text->valuestring),
                           glyphs = std::move(glyphs), bpp]() {
                     display->AddTextGlyphs(glyphs, bpp);
-                    display->SetChatMessage("user", message.c_str());
+                    #if CONFIG_LANGUAGE_ZH_TW
+                        display->SetChatMessage("user", S2T(message).c_str());
+#else
+                        display->SetChatMessage("user", message.c_str());
+#endif
                 });
             }
         } else if (strcmp(type->valuestring, "llm") == 0) {
