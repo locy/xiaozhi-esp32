@@ -1330,6 +1330,11 @@ void Application::Reboot() {
 }
 
 bool Application::UpgradeFirmware(const std::string& url, const std::string& version) {
+#if CONFIG_DISABLE_FIRMWARE_UPGRADE
+    // 雙開機板子不自我升級（實際寫入另由 Ota::Upgrade 擋），不顯示升級畫面也不停音訊
+    ESP_LOGW(TAG, "Firmware upgrade disabled on this board, skip %s", version.c_str());
+    return false;
+#endif
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
 

@@ -1,0 +1,9 @@
+# MeowKit-S3 雙開機（方案 C）共用分割表：原廠 ota_0 ＋ xiaozhi ota_1 ＋ xiaozhi assets
+# 兩邊韌體必須用「同一份」，bootloader 只讀 0x8000 的一張表
+# Name,   Type, SubType,  Offset,   Size,
+nvs,      data, nvs,      0x9000,   0x5000,
+otadata,  data, ota,      0xe000,   0x2000,
+ota_0,    app,  ota_0,    0x20000,  0x780000,
+ota_1,    app,  ota_1,    0x7A0000, 0x300000,
+assets,   data, spiffs,   0xAA0000, 0x540000,
+coredump, data, coredump, 0xFF0000, 0x10000,

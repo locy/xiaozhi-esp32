@@ -301,6 +301,11 @@ void Ota::MarkCurrentVersionValid() {
 }
 
 bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progress, size_t speed)> callback) {
+#if CONFIG_DISABLE_FIRMWARE_UPGRADE
+    // 雙開機板子：下一個 OTA 分區是別的韌體，絕不能寫入
+    ESP_LOGW(TAG, "Firmware upgrade disabled on this board, ignore %s", firmware_url.c_str());
+    return false;
+#endif
     ESP_LOGI(TAG, "Upgrading firmware from %s", firmware_url.c_str());
     esp_ota_handle_t update_handle = 0;
     auto update_partition = esp_ota_get_next_update_partition(NULL);

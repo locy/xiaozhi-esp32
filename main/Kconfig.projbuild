@@ -13,6 +13,13 @@ config WEATHER_URL
         天氣待機畫面的資料來源（xiaozhi-server 的 /xiaozhi/weather，可加 ?county=縣市，需 URL 編碼）。
         空白＝待機畫面只顯示時鐘。目前只有 yunliao-s3 使用。
 
+config DISABLE_FIRMWARE_UPGRADE
+    bool "Disable firmware self-upgrade"
+    default n
+    help
+        仍會向伺服器做版本檢查（取得 WebSocket 設定、啟用碼），但不下載也不寫入韌體。
+        給雙開機板子用（如 meowkit-s3：xiaozhi 在 ota_1，自我升級會寫進 ota_0 蓋掉原廠韌體）。
+
 choice
     prompt "Flash Assets"
     default FLASH_DEFAULT_ASSETS if !USE_EMOTE_MESSAGE_STYLE
@@ -404,6 +411,9 @@ choice BOARD_TYPE
     config BOARD_TYPE_MAZA_AI_ESP32_S31
         bool "Maza AI ESP32-S31"
         depends on IDF_TARGET_ESP32S31
+    config BOARD_TYPE_MEOWKIT_S3
+        bool "MeowKit-S3 (dual boot, ota_1)"
+        depends on IDF_TARGET_ESP32S3
     config BOARD_TYPE_MINSI_K08_DUAL
         bool "Minsi K08 Dual Network (敏思科技)"
         depends on IDF_TARGET_ESP32S3
