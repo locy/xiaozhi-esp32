@@ -180,6 +180,28 @@ private:
 
         esp_lcd_panel_reset(panel);
         esp_lcd_panel_init(panel);
+        // esp_lcd 內建 ST7789 只送 SLPOUT/MADCTL/COLMOD；這塊面板還需要電壓／porch／gamma 設定，
+        // 否則背光亮但畫面全黑。暫存器值取自原廠 LovyanGFX Panel_ST7789 的初始化表（硬體參數）。
+        struct LcdCmd { uint8_t cmd; uint8_t len; uint8_t data[14]; };
+        static const LcdCmd kInitCmds[] = {
+            {0xB2, 5, {0x0C, 0x0C, 0x00, 0x33, 0x33}},  // PORCTRL
+            {0xB7, 1, {0x35}},                          // GCTRL
+            {0xBB, 1, {0x28}},                          // VCOMS
+            {0xC0, 1, {0x0C}},                          // LCMCTRL
+            {0xC2, 2, {0x01, 0xFF}},                    // VDVVRHEN
+            {0xC3, 1, {0x10}},                          // VRHS
+            {0xC4, 1, {0x20}},                          // VDVSET
+            {0xC6, 1, {0x0F}},                          // FRCTR2 60Hz
+            {0xD0, 2, {0xA4, 0xA1}},                    // PWCTRL1
+            {0xE0, 14, {0xD0, 0x00, 0x02, 0x07, 0x0A, 0x28, 0x32, 0x44, 0x42, 0x06, 0x0E, 0x12, 0x14, 0x17}},
+            {0xE1, 14, {0xD0, 0x00, 0x02, 0x07, 0x0A, 0x28, 0x31, 0x54, 0x47, 0x0E, 0x1C, 0x17, 0x1B, 0x1E}},
+        };
+        for (const auto& c : kInitCmds) {
+            ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(panel_io, c.cmd, c.data, c.len));
+        }
+        ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(panel_io, 0x11, nullptr, 0));  // SLPOUT
+        vTaskDelay(pdMS_TO_TICKS(130));
+        ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(panel_io, 0x38, nullptr, 0));  // IDMOFF
         esp_lcd_panel_invert_color(panel, true);
         esp_lcd_panel_swap_xy(panel, DISPLAY_SWAP_XY);
         esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
