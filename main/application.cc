@@ -396,7 +396,12 @@ void Application::HandleActivationDoneEvent() {
     if (!has_error) {
         Schedule([this]() {
             // Play the success sound to indicate the device is ready
+#ifdef CONFIG_BOARD_TYPE_MEOWKIT_S3
+            // MeowKit 從原廠桌面切過來時看不出已進 AI 模式，改用語音提示
+            audio_service_.PlaySound(Lang::Sounds::OGG_AI_READY);
+#else
             audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
+#endif
         });
     }
 }
