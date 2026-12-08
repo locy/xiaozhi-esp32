@@ -1455,6 +1455,9 @@ def _configure_build(
     if Path("sdkconfig.defaults").exists():
         defaults.append("sdkconfig.defaults")
     defaults.append(fragment.as_posix())
+    # 本機私有設定（自架 server 網址等，.gitignore 排除）放最後，覆蓋公開的板子設定
+    if Path("sdkconfig.defaults.local").exists():
+        defaults.append("sdkconfig.defaults.local")
     _run_idf(
         f"-DIDF_TARGET={target}",
         f"-DSDKCONFIG_DEFAULTS={';'.join(defaults)}",
