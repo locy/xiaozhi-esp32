@@ -11,14 +11,20 @@
 #include <esp_log.h>
 #include <esp_ota_ops.h>
 #include <esp_system.h>
-#include <esp_lcd_panel_vendor.h>
+#include <esp_lcd_panel_interface.h>
+#include <esp_lcd_panel_io_interface.h>
 #include <driver/i2c_master.h>
-#include <driver/spi_common.h>
 #include <esp_lcd_touch_ft5x06.h>
 #include <esp_lvgl_port.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <lvgl.h>
+// LovyanGFX 標頭內用了 VLA／alloca，main 的 -Werror 會擋，只在引入處放行
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wvla"
+#pragma GCC diagnostic ignored "-Walloca"
+#include <LovyanGFX.hpp>
+#pragma GCC diagnostic pop
 
 #define TAG "MeowKitS3"
 
@@ -54,6 +60,97 @@ public:
         uint8_t data = ReadReg(0x01);
         data = (data & ~(1 << bit)) | (level << bit);
         WriteReg(0x01, data);
+    }
+};
+
+// 螢幕走 LovyanGFX：IDF 內建 esp_lcd_st7789 在這塊板子背光亮但全黑，原廠與 FeralCat 用 LovyanGFX 正常。
+// 參數照原廠 src/bsp/porting/display.hpp；CS／RST 在 PCA9557 上，由 Pca9557 建構時處理。
+class MeowKitLgfx : public lgfx::LGFX_Device {
+    lgfx::Panel_ST7789 panel_;
+    lgfx::Bus_SPI bus_;
+
+public:
+    MeowKitLgfx() {
+        auto bus_cfg = bus_.config();
+        bus_cfg.spi_host = SPI2_HOST;
+        bus_cfg.spi_mode = 0;
+        bus_cfg.freq_write = 80000000;
+        bus_cfg.freq_read = 16000000;
+        bus_cfg.spi_3wire = false;
+        bus_cfg.use_lock = true;
+        bus_cfg.dma_channel = SPI_DMA_CH_AUTO;
+        bus_cfg.pin_sclk = DISPLAY_SCLK_PIN;
+        bus_cfg.pin_mosi = DISPLAY_MOSI_PIN;
+        bus_cfg.pin_miso = -1;
+        bus_cfg.pin_dc = DISPLAY_DC_PIN;
+        bus_.config(bus_cfg);
+        panel_.setBus(&bus_);
+
+        auto panel_cfg = panel_.config();
+        panel_cfg.pin_cs = -1;
+        panel_cfg.pin_rst = -1;
+        panel_cfg.pin_busy = -1;
+        panel_cfg.panel_width = 240;
+        panel_cfg.panel_height = 320;
+        panel_cfg.offset_x = 0;
+        panel_cfg.offset_y = 0;
+        panel_cfg.offset_rotation = 3;  // rotation 0 即橫向 320×240
+        panel_cfg.dummy_read_pixel = 8;
+        panel_cfg.dummy_read_bits = 1;
+        panel_cfg.readable = false;
+        panel_cfg.invert = true;
+        panel_cfg.rgb_order = false;
+        panel_cfg.dlen_16bit = false;
+        panel_cfg.bus_shared = false;
+        panel_.config(panel_cfg);
+        setPanel(&panel_);
+    }
+};
+
+// 把 LovyanGFX 包成 esp_lcd panel／panel_io，讓共用的 SpiLcdDisplay 與 esp_lvgl_port 原封不動使用。
+// 送像素是同步的（pushImage 回來就送完），所以送完直接呼叫 on_color_trans_done 通知 LVGL。
+struct LgfxLcdAdapter {
+    esp_lcd_panel_t panel = {};
+    esp_lcd_panel_io_t io = {};
+    MeowKitLgfx* lcd = nullptr;
+    esp_lcd_panel_io_color_trans_done_cb_t done_cb = nullptr;
+    void* done_ctx = nullptr;
+
+    explicit LgfxLcdAdapter(MeowKitLgfx* lgfx) : lcd(lgfx) {
+        panel.user_data = this;
+        panel.reset = [](esp_lcd_panel_t*) { return ESP_OK; };
+        panel.init = [](esp_lcd_panel_t*) { return ESP_OK; };
+        panel.del = [](esp_lcd_panel_t*) { return ESP_OK; };
+        panel.draw_bitmap = [](esp_lcd_panel_t* p, int x1, int y1, int x2, int y2, const void* data) {
+            auto self = static_cast<LgfxLcdAdapter*>(p->user_data);
+            // esp_lvgl_port 已開 swap_bytes，資料是大端 RGB565，正好是 swap565_t
+            self->lcd->pushImage(x1, y1, x2 - x1, y2 - y1, static_cast<const lgfx::swap565_t*>(data));
+            if (self->done_cb) {
+                self->done_cb(&self->io, nullptr, self->done_ctx);
+            }
+            return ESP_OK;
+        };
+        // 方向固定由 LovyanGFX offset_rotation 決定，以下皆不需處理
+        panel.mirror = [](esp_lcd_panel_t*, bool, bool) { return ESP_OK; };
+        panel.swap_xy = [](esp_lcd_panel_t*, bool) { return ESP_OK; };
+        panel.set_gap = [](esp_lcd_panel_t*, int, int) { return ESP_OK; };
+        panel.invert_color = [](esp_lcd_panel_t*, bool) { return ESP_OK; };
+        panel.disp_on_off = [](esp_lcd_panel_t*, bool) { return ESP_OK; };
+        panel.disp_sleep = [](esp_lcd_panel_t* p, bool sleep) {
+            auto self = static_cast<LgfxLcdAdapter*>(p->user_data);
+            sleep ? self->lcd->sleep() : self->lcd->wakeup();
+            return ESP_OK;
+        };
+
+        io.tx_param = [](esp_lcd_panel_io_t*, int, const void*, size_t) { return ESP_OK; };
+        io.tx_color = [](esp_lcd_panel_io_t*, int, const void*, size_t) { return ESP_OK; };
+        io.del = [](esp_lcd_panel_io_t*) { return ESP_OK; };
+        io.register_event_callbacks = [](esp_lcd_panel_io_t* i, const esp_lcd_panel_io_callbacks_t* cbs, void* ctx) {
+            auto self = reinterpret_cast<LgfxLcdAdapter*>(reinterpret_cast<char*>(i) - offsetof(LgfxLcdAdapter, io));
+            self->done_cb = cbs->on_color_trans_done;
+            self->done_ctx = ctx;
+            return ESP_OK;
+        };
     }
 };
 
@@ -123,16 +220,6 @@ private:
         pca9557_ = new Pca9557(i2c_bus_, IO_EXPANDER_ADDR);
     }
 
-    void InitializeSpi() {
-        spi_bus_config_t buscfg = {};
-        buscfg.mosi_io_num = GPIO_NUM_40;
-        buscfg.miso_io_num = GPIO_NUM_NC;
-        buscfg.sclk_io_num = GPIO_NUM_41;
-        buscfg.quadwp_io_num = GPIO_NUM_NC;
-        buscfg.quadhd_io_num = GPIO_NUM_NC;
-        buscfg.max_transfer_sz = DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t);
-        ESP_ERROR_CHECK(spi_bus_initialize(SPI3_HOST, &buscfg, SPI_DMA_CH_AUTO));
-    }
 
     void ChangeVolume(int delta) {
         auto codec = GetAudioCodec();
@@ -158,56 +245,16 @@ private:
         joy_down_.OnClick([this]() { ChangeVolume(-10); });
     }
 
-    void InitializeSt7789Display() {
-        esp_lcd_panel_io_handle_t panel_io = nullptr;
-        esp_lcd_panel_handle_t panel = nullptr;
-        // CS／RST 都在 PCA9557 上，已在 Pca9557 建構時處理
-        esp_lcd_panel_io_spi_config_t io_config = {};
-        io_config.cs_gpio_num = GPIO_NUM_NC;
-        io_config.dc_gpio_num = GPIO_NUM_39;
-        io_config.spi_mode = 0;  // 與原廠 LovyanGFX 設定一致（立創板是 2，這塊面板用 2 會全黑）
-        io_config.pclk_hz = 80 * 1000 * 1000;
-        io_config.trans_queue_depth = 10;
-        io_config.lcd_cmd_bits = 8;
-        io_config.lcd_param_bits = 8;
-        ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi(SPI3_HOST, &io_config, &panel_io));
-
-        esp_lcd_panel_dev_config_t panel_config = {};
-        panel_config.reset_gpio_num = GPIO_NUM_NC;
-        panel_config.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
-        panel_config.bits_per_pixel = 16;
-        ESP_ERROR_CHECK(esp_lcd_new_panel_st7789(panel_io, &panel_config, &panel));
-
-        esp_lcd_panel_reset(panel);
-        esp_lcd_panel_init(panel);
-        // esp_lcd 內建 ST7789 只送 SLPOUT/MADCTL/COLMOD；這塊面板還需要電壓／porch／gamma 設定，
-        // 否則背光亮但畫面全黑。暫存器值取自原廠 LovyanGFX Panel_ST7789 的初始化表（硬體參數）。
-        struct LcdCmd { uint8_t cmd; uint8_t len; uint8_t data[14]; };
-        static const LcdCmd kInitCmds[] = {
-            {0xB2, 5, {0x0C, 0x0C, 0x00, 0x33, 0x33}},  // PORCTRL
-            {0xB7, 1, {0x35}},                          // GCTRL
-            {0xBB, 1, {0x28}},                          // VCOMS
-            {0xC0, 1, {0x0C}},                          // LCMCTRL
-            {0xC2, 2, {0x01, 0xFF}},                    // VDVVRHEN
-            {0xC3, 1, {0x10}},                          // VRHS
-            {0xC4, 1, {0x20}},                          // VDVSET
-            {0xC6, 1, {0x0F}},                          // FRCTR2 60Hz
-            {0xD0, 2, {0xA4, 0xA1}},                    // PWCTRL1
-            {0xE0, 14, {0xD0, 0x00, 0x02, 0x07, 0x0A, 0x28, 0x32, 0x44, 0x42, 0x06, 0x0E, 0x12, 0x14, 0x17}},
-            {0xE1, 14, {0xD0, 0x00, 0x02, 0x07, 0x0A, 0x28, 0x31, 0x54, 0x47, 0x0E, 0x1C, 0x17, 0x1B, 0x1E}},
-        };
-        for (const auto& c : kInitCmds) {
-            ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(panel_io, c.cmd, c.data, c.len));
+    void InitializeDisplay() {
+        // 比照原廠：init → 先清黑 → 之後才開背光（RestoreBrightness 在建構子最後），避免殘影
+        auto lcd = new MeowKitLgfx();
+        if (!lcd->init()) {
+            ESP_LOGE(TAG, "LovyanGFX init failed");
         }
-        ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(panel_io, 0x11, nullptr, 0));  // SLPOUT
-        vTaskDelay(pdMS_TO_TICKS(130));
-        ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(panel_io, 0x38, nullptr, 0));  // IDMOFF
-        esp_lcd_panel_invert_color(panel, true);
-        esp_lcd_panel_swap_xy(panel, DISPLAY_SWAP_XY);
-        esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
-        esp_lcd_panel_disp_on_off(panel, true);
-
-        display_ = new SpiLcdDisplay(panel_io, panel,
+        lcd->setRotation(0);
+        lcd->fillScreen(TFT_BLACK);
+        auto adapter = new LgfxLcdAdapter(lcd);
+        display_ = new SpiLcdDisplay(&adapter->io, &adapter->panel,
             DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
     }
 
@@ -283,8 +330,7 @@ public:
           joy_up_(JOY_UP_GPIO),
           joy_down_(JOY_DOWN_GPIO) {
         InitializeI2c();
-        InitializeSpi();
-        InitializeSt7789Display();
+        InitializeDisplay();
         InitializeTouch();
         InitializeButtons();
         InitializeTools();

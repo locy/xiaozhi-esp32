@@ -37,9 +37,14 @@
 
 #define DISPLAY_WIDTH   320
 #define DISPLAY_HEIGHT  240
-#define DISPLAY_MIRROR_X true
+// 方向由 LovyanGFX offset_rotation=3 決定（橫向），LVGL 端不再翻轉
+#define DISPLAY_MIRROR_X false
 #define DISPLAY_MIRROR_Y false
-#define DISPLAY_SWAP_XY true
+#define DISPLAY_SWAP_XY false
+
+#define DISPLAY_DC_PIN    GPIO_NUM_39
+#define DISPLAY_MOSI_PIN  GPIO_NUM_40
+#define DISPLAY_SCLK_PIN  GPIO_NUM_41
 
 #define DISPLAY_OFFSET_X  0
 #define DISPLAY_OFFSET_Y  0
