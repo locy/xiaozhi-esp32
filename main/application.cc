@@ -493,7 +493,7 @@ void Application::CheckAssetsVersion() {
 void Application::CheckNewVersion() {
     const int MAX_RETRY = 10;
     int retry_count = 0;
-    int retry_delay = 10;  // Initial retry delay in seconds
+    int retry_delay = 3;  // 首次重試 3 秒（逾時多半是偶發掉包，不必久等），之後倍增
 
     auto& board = Board::GetInstance();
     while (true) {
@@ -539,7 +539,7 @@ void Application::CheckNewVersion() {
             continue;
         }
         retry_count = 0;
-        retry_delay = 10;  // Reset retry delay
+        retry_delay = 3;  // Reset retry delay
 
         // yunliao-zh-tw 分支：接受自架 server（data/bin/<board>_<版本>.bin）推送的韌體；
         // 官方 server 的韌體會蓋掉本分支的修改，一律略過

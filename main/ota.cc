@@ -104,6 +104,9 @@ NetworkResult<> Ota::CheckVersion() {
     }
 
     auto http = SetupHttp();
+    // 正常回應 <1 秒；跨網段（例：台中 MERCURY_14EA → 192.168.7.5）偶爾第一個連線掉包，
+    // 預設 30 秒逾時會讓「檢查新版本」卡很久，縮短後交給下面的重試
+    http->SetTimeout(5000);
 
     std::string data = board.GetSystemInfoJson();
     const auto root_start = data.find_first_not_of(" \r\n\t");
