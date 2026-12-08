@@ -241,6 +241,8 @@ private:
         button_b_.OnLongPress([]() {
             SwitchToStock();
         });
+        // 雙擊 B：重開機，仍留在 xiaozhi（開機分區不變）
+        button_b_.OnDoubleClick([this]() { Reboot(); });
         joy_up_.OnClick([this]() { ChangeVolume(10); });
         joy_down_.OnClick([this]() { ChangeVolume(-10); });
     }
@@ -308,8 +310,22 @@ private:
         }
     }
 
+    void Reboot() {
+        GetDisplay()->ShowNotification("重新開機…");
+        Application::GetInstance().Schedule([]() {
+            vTaskDelay(pdMS_TO_TICKS(800));
+            esp_restart();
+        });
+    }
+
     void InitializeTools() {
         auto& mcp_server = McpServer::GetInstance();
+        mcp_server.AddTool("self.system.reboot",
+            "重新開機（仍留在 AI 語音，不切回原廠桌面）。使用者說「重新開機」「重開」時使用。",
+            PropertyList(), [this](const PropertyList& properties) -> ReturnValue {
+                Reboot();  // 延遲 800ms，讓 MCP 回應先送出
+                return true;
+            });
         mcp_server.AddTool("self.system.switch_to_stock",
             "切回原廠桌面：結束對話，重新開機進入 MeowKit 原廠韌體。\n"
             "**注意** 執行前必須先請使用者確認。",
