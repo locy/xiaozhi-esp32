@@ -1,33 +1,46 @@
-# MeowKit-S3（雙開機：原廠 ota_0 ＋ xiaozhi ota_1）
+# MeowKit-S3 (dual boot: ota_0 + xiaozhi on ota_1)
 
-ESP32-S3-WROOM-1-N16R8。以立創實戰派為底，差異：
+[English](README.md) | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md)
 
-| 項目 | 設定 |
+Unofficial community board support, not affiliated with the MeowKit vendor or FeralCat.
+
+## Hardware
+
+ESP32-S3-WROOM-1-N16R8, 320×240 ST7789 (driven by LovyanGFX), FT6336 touch.
+
+| Item | Setup |
 |---|---|
-| 電源 | AXP173(0x34)：開機最先把 DCDC1/LDO2/LDO3/LDO4 設 3.3V 並致能 |
-| I2S | MCLK 15、BCLK 14、WS 13、DOUT 16→ES8311、DIN 3←ES7210（未開回採／裝置端 AEC，待實機確認） |
-| PCA9557(0x19) | IO0 LCD RST、IO1 LCD CS（低選取）、IO3 NS4150B 功放（高開）、IO6 觸控 RST |
-| 按鍵 | A=GPIO6 對話；B=GPIO4 長按 3 秒切回原廠；搖桿上 12／下 18 音量 ± |
+| Power | AXP173 (0x34): DCDC1/LDO2/LDO3/LDO4 set to 3.3V first at boot |
+| I2S | MCLK 15, BCLK 14, WS 13, DOUT 16→ES8311, DIN 3←ES7210 |
+| PCA9557 (0x19) | IO0 LCD RST, IO1 LCD CS (active low), IO3 NS4150B amplifier (active high), IO6 touch RST |
+| Buttons | A=GPIO6 talk; B=GPIO4; joystick up 12 / down 18 volume |
 
-- 分割表：`partitions/v2/meowkit-s3-dualboot.csv`（與原廠共用，不可改 offset/size）
-- `CONFIG_DISABLE_FIRMWARE_UPGRADE=y`：仍做版本檢查（WebSocket 設定、啟用碼），但不下載／寫入韌體，避免寫進 ota_0 蓋掉原廠
-- `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n`：兩套韌體互切時，bootloader 不會因「未標記有效」把開機分區退回
-- 切回原廠：長按 B 3 秒，或 MCP `self.system.switch_to_stock`
+## Build
 
-## 建置（獨立 build 目錄，語言用建置參數帶 zh-TW）
+ESP-IDF required. Put your server address in `sdkconfig.defaults.local` (git-ignored; placeholder below). Without it the firmware uses the default xiaozhi server.
 
 ```bash
-source ~/esp/esp-idf/export.sh
+cat > sdkconfig.defaults.local <<'EOF'
+CONFIG_OTA_URL="http://192.168.1.10:8003/xiaozhi/ota/"
+EOF
+```
+
+```bash
+. $IDF_PATH/export.sh
 mkdir -p build-meowkit
 { echo CONFIG_BOARD_TYPE_MEOWKIT_S3=y; echo CONFIG_LANGUAGE_ZH_TW=y
   python3 -c "import json;print('\n'.join(json.load(open('main/boards/meowkit-s3/config.json'))['builds'][0]['sdkconfig_append']))"
 } > build-meowkit/board.defaults
 idf.py -B build-meowkit -D SDKCONFIG=build-meowkit/sdkconfig \
-  -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;build-meowkit/board.defaults" \
+  -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;build-meowkit/board.defaults;sdkconfig.defaults.local" \
   -D IDF_TARGET=esp32s3 -D BOARD_NAME=meowkit-s3 build
 ```
 
-## 燒錄（注意：不要用 idf.py flash，它會把 xiaozhi.bin 寫到 0x20000 蓋掉原廠）
+Wake words are set in `config.json` (「小墨小墨」「你好小智」). The UI language here is Traditional Chinese.
+
+## Flash to ota_1
+
+Do **not** use `idf.py flash`: it writes `xiaozhi.bin` to 0x20000 and overwrites ota_0. Back up the whole flash first.
 
 ```bash
 python -m esptool --chip esp32s3 -b 460800 write-flash --flash-mode dio --flash-size 16MB --flash-freq 80m \
@@ -36,3 +49,39 @@ python -m esptool --chip esp32s3 -b 460800 write-flash --flash-mode dio --flash-
   0x7A0000 build-meowkit/xiaozhi.bin \
   0xAA0000 build-meowkit/generated_assets.bin
 ```
+
+If the device still boots ota_0, select ota_1 once:
+
+```bash
+python $IDF_PATH/components/app_update/otatool.py switch_ota_partition --slot 1
+```
+
+## Dual boot
+
+Partition table `partitions/v2/meowkit-s3-dualboot.csv`. Both firmwares must use this same table.
+
+| Partition | Offset | Size |
+|---|---|---|
+| ota_0 | 0x20000 | 0x780000 |
+| ota_1 | 0x7A0000 | 0x300000 |
+| assets | 0xAA0000 | 0x540000 |
+
+ota_0 is yours to provide: the [stock firmware](https://github.com/mingolucky/meowkit-s3-firmware) or [FeralCat](https://github.com/FeralDevs/FeralCat). Neither has an open-source license, so this repository ships **no binaries and no source** of them: obtain or build them yourself. Their official builds are not made for this partition table: you need an ota_0 build that fits it, can switch the boot partition to ota_1, and does not self-update over ota_1.
+
+- `CONFIG_DISABLE_FIRMWARE_UPGRADE=y`: version check still runs, but no firmware is downloaded or written
+- `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n`: switching firmwares does not trigger a rollback
+
+## Reboot and switching
+
+| Action | Result |
+|---|---|
+| Double-click B, or say 「重新開機」 | Restart and stay in xiaozhi |
+| Hold B for 3 s | Switch to ota_0 |
+| Ask by voice to return to the stock desktop | MCP `self.system.switch_to_stock` (asks for confirmation) |
+
+## Known limitations
+
+- No device-side AEC (ES7210 playback loopback not verified)
+- No battery level reading
+- Joystick: only up / down are used
+- No OTA firmware update; flash over USB
